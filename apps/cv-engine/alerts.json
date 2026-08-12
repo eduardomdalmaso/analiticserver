@@ -1,0 +1,16 @@
+[
+  {
+    "id": "alert-1786137389454",
+    "cameraId": "cam1",
+    "cameraName": "CAM1",
+    "location": "Portaria",
+    "type": "forbidden_zone",
+    "severity": "high",
+    "timestamp": "2026-08-07 18:16:29",
+    "snapshotUrl": "http://localhost:8765/alerts_images/cam1_1786137389.jpg",
+    "detectedObject": "Person em \u00c1rea Restrita",
+    "confidence": 0.8689240217208862,
+    "roiName": "Uso de Celular",
+    "acknowledged": false
+  }
+]

@@ -1,0 +1,55 @@
+[
+  {
+    "id": "cam1",
+    "name": "CAM1",
+    "location": "Portaria",
+    "rtspUrl": "rtsp://k-monitorcenter.app:8554/135_main",
+    "status": "online",
+    "streamUrl": "http://localhost:8893/cam1/whep",
+    "confidence": 0.25,
+    "buffer": 2.0,
+    "rois": [
+      {
+        "id": "zone_fnqboy3co",
+        "name": "Uso de Celular",
+        "type": "phone_usage",
+        "points": [
+          {
+            "x": 0.343,
+            "y": 0.778
+          },
+          {
+            "x": 0.393,
+            "y": 0.355
+          },
+          {
+            "x": 0.699,
+            "y": 0.48
+          },
+          {
+            "x": 0.649,
+            "y": 0.877
+          }
+        ],
+        "enabled": true,
+        "color": "#3b82f6",
+        "classes": [
+          "person"
+        ],
+        "crowdLimit": 5,
+        "threshold": 5,
+        "scheduleDays": [
+          "seg",
+          "ter",
+          "qua",
+          "qui",
+          "sex",
+          "sab",
+          "dom"
+        ],
+        "scheduleStart": "00:00",
+        "scheduleEnd": "23:59"
+      }
+    ]
+  }
+]

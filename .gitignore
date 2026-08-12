@@ -1,0 +1,70 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+.venv
+venv/
+ENV/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# Node.js (Web Dashboard)
+**/node_modules/
+**/dist/
+**/dist-ssr/
+**/*.local
+
+# OS / IDEs
+.DS_Store
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Security and Credentials
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# Large neural network models & weights (must not go to GitHub due to size limitations)
+apps/cv-engine/mobileclip2_b.ts
+apps/cv-engine/models/*.pt
+*.onnx
+*.engine
+
+# Dynamic alerts and local runs
+apps/cv-engine/alerts/
+
+# Executables and archives
+*.exe
+*.zip
+*.tar.gz
+*.tgz
