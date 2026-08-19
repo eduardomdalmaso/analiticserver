@@ -26,6 +26,7 @@ export interface Camera {
   name: string;
   location: string;
   rtspUrl: string;
+  sourceType?: 'rtsp' | 'webcam';
   status: 'online' | 'offline' | 'error';
   fps: number;
   resolution: 'Sub-stream (360p)' | 'Main-stream (1080p)';

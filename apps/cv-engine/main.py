@@ -51,6 +51,7 @@ class CameraReg(BaseModel):
     name: str
     location: str
     rtspUrl: str
+    sourceType: Optional[str] = "rtsp"
     confidence: Optional[float] = 0.25
     buffer: Optional[float] = 2.0
     classes: Optional[List[str]] = None
@@ -100,6 +101,35 @@ def check_nvenc_available() -> bool:
     except Exception:
         return False
 
+def is_webcam_source(source: str, source_type: Optional[str] = None) -> bool:
+    """Check if the provided source represents a local webcam or USB device."""
+    if source_type == "webcam":
+        return True
+    s = source.strip().lower()
+    if s.startswith("/dev/video") or s.startswith("webcam:") or s.startswith("video=") or s.isdigit():
+        return True
+    return False
+
+def get_webcam_ffmpeg_input(source: str) -> List[str]:
+    """Build input arguments for FFmpeg capturing from a webcam."""
+    import platform
+    sys_name = platform.system()
+    src = source.strip()
+    if sys_name == "Linux":
+        if src.startswith("webcam:"):
+            src = src.replace("webcam:", "").strip()
+        if src.isdigit():
+            src = f"/dev/video{src}"
+        elif not src.startswith("/dev/video"):
+            src = "/dev/video0"
+        return ["-f", "v4l2", "-thread_queue_size", "512", "-i", src]
+    else:  # Windows / other
+        if src.startswith("webcam:"):
+            src = src.replace("webcam:", "").strip()
+        if not src.startswith("video="):
+            src = f"video={src}"
+        return ["-f", "dshow", "-thread_queue_size", "512", "-i", src]
+
 def get_stream_codec(rtsp_url: str) -> str:
     """Run ffprobe to check the video stream codec."""
     try:
@@ -116,31 +146,62 @@ def get_stream_codec(rtsp_url: str) -> str:
         logger.error(f"Error checking stream codec for {rtsp_url}: {e}")
         return "unknown"
 
+# REST Endpoint: Detect connected webcams
+@app.get("/api/devices/webcams")
+async def list_webcams():
+    """Detect and return local webcam devices."""
+    import platform
+    import glob
+    sys_name = platform.system()
+    devices = []
+    if sys_name == "Linux":
+        v4l_dir = "/sys/class/video4linux"
+        if os.path.exists(v4l_dir):
+            for v_name in sorted(os.listdir(v4l_dir)):
+                dev_path = f"/dev/{v_name}"
+                name_file = os.path.join(v4l_dir, v_name, "name")
+                pretty_name = dev_path
+                if os.path.exists(name_file):
+                    try:
+                        with open(name_file, "r") as f:
+                            pretty_name = f"{f.read().strip()} ({dev_path})"
+                    except:
+                        pass
+                devices.append({"id": dev_path, "name": pretty_name})
+        else:
+            for dev in sorted(glob.glob("/dev/video*")):
+                devices.append({"id": dev, "name": f"Webcam ({dev})"})
+    if not devices:
+        devices.append({"id": "/dev/video0" if sys_name == "Linux" else "0", "name": "Webcam 0 (Padrão)"})
+    return devices
+
 # REST Endpoint: Register camera and validate stream with MediaMTX
 @app.post("/api/cameras/register")
 async def register_camera(camera: CameraReg):
     logger.info(f"Received camera registration request: {camera.id} - {camera.name}")
     
-    # 1. Verify codec
-    codec = get_stream_codec(camera.rtspUrl)
-    logger.info(f"Camera stream codec detected: {codec}")
-    
+    is_webcam = is_webcam_source(camera.rtspUrl, camera.sourceType)
     nvenc_available = check_nvenc_available()
-    is_h265 = codec == "hevc"
     
-    source_url = camera.rtspUrl
-    transcoded = False
+    if is_webcam:
+        logger.info(f"Webcam source detected for camera {camera.id}: {camera.rtspUrl}")
+        path_name = camera.id
+        transcoded = True
+    else:
+        # 1. Verify codec
+        codec = get_stream_codec(camera.rtspUrl)
+        logger.info(f"Camera stream codec detected: {codec}")
+        is_h265 = codec == "hevc"
+        path_name = camera.id
+        if is_h265 and nvenc_available:
+            path_name = f"{camera.id}_h264"
+            transcoded = True
+            logger.info(f"H.265 detected on camera {camera.id}. Setting up GPU transcoding to H.264.")
+        else:
+            transcoded = False
     
     # 2. Add path to MediaMTX
-    # If the codec is H.265 and NVENC is available, we setup transcoding
-    path_name = camera.id
-    if is_h265 and nvenc_available:
-        path_name = f"{camera.id}_h264"
-        transcoded = True
-        logger.info(f"H.265 detected on camera {camera.id}. Setting up GPU transcoding to H.264.")
-    
-    # Register path in MediaMTX
-    # For transcoded streams, the source is "publisher" (FFmpeg will publish).
+    # For transcoded or webcam streams, the source is "publisher" (FFmpeg will publish).
     # For H.264 streams, the source is the raw RTSP feed directly (MediaMTX will pull).
     mediamtx_path_url = f"{MEDIAMTX_API}/v3/config/paths/add/{path_name}"
     mediamtx_payload = {
@@ -161,19 +222,33 @@ async def register_camera(camera: CameraReg):
         logger.error(f"Failed to configure MediaMTX path: {e}")
         raise HTTPException(status_code=500, detail="Erro de conexão com o MediaMTX.")
 
-    # 3. Spawns transcode subprocess if required
+    # 3. Spawns transcode/publish subprocess if required
     if transcoded:
-        # Launch FFmpeg to read H.265 RTSP and publish H.264 RTSP
-        ffmpeg_cmd = [
-            FFMPEG_BIN, "-y",
-            "-hwaccel", "cuda",
-            "-i", camera.rtspUrl,
-            "-c:v", "h264_nvenc",
-            "-preset", "fast",
-            "-tune", "zerolatency",
-            "-b:v", "2M",
-            "-f", "rtsp", f"rtsp://{MEDIAMTX_RTSP_HOST}:8555/{path_name}"
-        ]
+        encoder = "h264_nvenc" if nvenc_available else "libx264"
+        if is_webcam:
+            input_args = get_webcam_ffmpeg_input(camera.rtspUrl)
+            ffmpeg_cmd = [
+                FFMPEG_BIN, "-y",
+                *input_args,
+                "-c:v", encoder,
+                "-preset", "ultrafast",
+                "-tune", "zerolatency",
+                "-pix_fmt", "yuv420p",
+                "-b:v", "2M",
+                "-f", "rtsp", f"rtsp://{MEDIAMTX_RTSP_HOST}:8555/{path_name}"
+            ]
+        else:
+            # Launch FFmpeg to read H.265 RTSP and publish H.264 RTSP
+            ffmpeg_cmd = [
+                FFMPEG_BIN, "-y",
+                "-hwaccel", "cuda",
+                "-i", camera.rtspUrl,
+                "-c:v", "h264_nvenc",
+                "-preset", "fast",
+                "-tune", "zerolatency",
+                "-b:v", "2M",
+                "-f", "rtsp", f"rtsp://{MEDIAMTX_RTSP_HOST}:8555/{path_name}"
+            ]
         try:
             # Terminate old transcode for this camera if any
             if camera.id in active_transcodes:
@@ -184,13 +259,13 @@ async def register_camera(camera: CameraReg):
             
             proc = subprocess.Popen(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             active_transcodes[camera.id] = proc
-            logger.info(f"FFmpeg transcode subprocess started for camera {camera.id} (PID: {proc.pid}).")
+            logger.info(f"FFmpeg publisher/transcode subprocess started for camera {camera.id} (PID: {proc.pid}).")
         except Exception as e:
             # Cleanup MediaMTX config on error
             async with httpx.AsyncClient() as client:
                 await client.delete(f"{MEDIAMTX_API}/v3/config/paths/delete/{path_name}")
             logger.error(f"Failed to start FFmpeg subprocess: {e}")
-            raise HTTPException(status_code=500, detail="Não foi possível iniciar a transcodificação de GPU.")
+            raise HTTPException(status_code=500, detail="Não foi possível iniciar a captura/transcodificação de vídeo.")
 
     # 4. Wait and verify stream is receiving frames in MediaMTX
     verified = False
@@ -216,9 +291,10 @@ async def register_camera(camera: CameraReg):
             del active_transcodes[camera.id]
         
         logger.error(f"Stream validation failed for camera {camera.id}. MediaMTX did not receive the stream.")
+        err_msg = "Não foi possível conectar ao dispositivo de Webcam." if is_webcam else "Não foi possível conectar ao fluxo RTSP da câmera ou o stream está offline no MediaMTX."
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, 
-            detail="Não foi possível conectar ao fluxo RTSP da câmera ou o stream está offline no MediaMTX."
+            detail=err_msg
         )
 
     # 5. Save camera to cameras.json
@@ -234,6 +310,7 @@ async def register_camera(camera: CameraReg):
         "name": camera.name,
         "location": camera.location,
         "rtspUrl": camera.rtspUrl,
+        "sourceType": "webcam" if is_webcam else "rtsp",
         "status": "online",
         "streamUrl": f"http://localhost:8893/{path_name}/whep",  # MediaMTX WHEP WebRTC URL
         "confidence": camera.confidence if camera.confidence is not None else 0.25,
